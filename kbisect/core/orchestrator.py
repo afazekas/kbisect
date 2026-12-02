@@ -261,6 +261,7 @@ class BisectMaster:
 
         # Resolve test script paths for each host and store local paths for transfer
         self._local_test_scripts = {}  # Store mapping of host_id -> local_script_path for transfer
+        self._test_script_ignored_warned = set()  # host_ids already warned about an unused test_script
         for host_manager in self.host_managers:
             test_script = host_manager.config.test_script
             if test_script:
@@ -1766,12 +1767,31 @@ class BisectMaster:
         """
         hostname = host_manager.config.hostname
         test_script = host_manager.config.test_script
-        logger.info(f"  [{hostname}] Running test: {test_script}...")
+        test_type = self.config.test_type
+
+        # Only the "custom" test type executes the configured test_script.
+        # Every other type (currently "boot") runs a built-in check on the
+        # slave and ignores test_script completely - never claim otherwise.
+        script_is_executed = test_type == "custom"
+
+        if script_is_executed:
+            logger.info(f"  [{hostname}] Running custom test script: {test_script}...")
+        else:
+            logger.info(f"  [{hostname}] Running built-in '{test_type}' test (no test script executed)...")
+            if test_script and host_manager.host_id not in self._test_script_ignored_warned:
+                self._test_script_ignored_warned.add(host_manager.host_id)
+                logger.warning(f"  [{hostname}] Configured test_script is NOT executed with test type '{test_type}': {test_script}")
+                logger.warning(f"  [{hostname}] Set 'test: type: custom' in the config file to run it")
 
         # Create initial log entry with header
         log_header = f"=== Test Execution on {hostname} ===\n"
-        log_header += f"Test type: {self.config.test_type}\n"
-        log_header += f"Test script: {test_script}\n"
+        log_header += f"Test type: {test_type}\n"
+        if script_is_executed:
+            log_header += f"Test script: {test_script}\n"
+        else:
+            log_header += f"Test script: not executed - test type '{test_type}' runs a built-in check\n"
+            if test_script:
+                log_header += f"             (configured but ignored: {test_script})\n"
         log_header += f"Timeout: {host_manager.test_timeout}s\n\n"
         log_header += "=== TEST OUTPUT ===\n"
 
@@ -1803,7 +1823,7 @@ class BisectMaster:
         # Call run_test function with streaming
         ret, stdout, stderr = host_manager.ssh.call_function_streaming(
             "run_test",
-            self.config.test_type,
+            test_type,
             test_script,
             timeout=host_manager.test_timeout,
             chunk_callback=stream_callback,
